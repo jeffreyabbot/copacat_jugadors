@@ -658,8 +658,12 @@ def render_four_factors_points_tab(game_ids, g_meta_df, b_df, opp_b_df, a_df, l_
             lg_or_input = st.number_input("% Rebot Ofensiu Lliga (LgOR%)", min_value=5.0, max_value=60.0, value=def_orp, step=0.5, format="%.1f", key=f"{key_prefix}_4fp_orb")
         with col_b3:
             if st.button("Actualitzar des de CopaCat", key=f"{key_prefix}_4fp_sync", use_container_width=True):
-                update_league_benchmarks_from_copacat()
+                new_b = update_league_benchmarks_from_copacat()
+                st.session_state[f"{key_prefix}_4fp_eff"] = float(new_b.get("lg_effic", 0.90))
+                st.session_state[f"{key_prefix}_4fp_orb"] = float(new_b.get("lg_or_pct", 0.30)) * 100.0
                 st.rerun()
+        if n_lg_games == 0 and bench.get("status"):
+            st.caption(f"Avís diagnòstic: {bench.get('status')}")
         lg_or_pct = lg_or_input / 100.0
 
     # Si estem fora de l'expander, fem servir els valors d'estat o per defecte

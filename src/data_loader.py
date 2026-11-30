@@ -275,68 +275,118 @@ def update_league_benchmarks_from_copacat() -> dict:
         if out_file.exists():
             try:
                 with open(out_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                    data = json.load(f)
+                    if data.get("games_count", 0) > 0:
+                        return data
             except Exception:
                 pass
-        return {"lg_effic": 0.95, "lg_or_pct": 0.30, "games_count": 0, "source": "default"}
+        return {
+            "lg_effic": 0.90,
+            "lg_or_pct": 0.30,
+            "games_count": 0,
+            "source": "default",
+            "status": f"Carpeta no trobada aquí: {league_dir} (En Cloud, genera-ho primer en local i puja data/league_benchmarks.json)",
+        }
 
-    files = list(league_dir.glob("*.xlsx")) + list(league_dir.glob("*.xls")) + list(league_dir.glob("*.csv"))
+    def _to_f(val):
+        if pd.isna(val):
+            return np.nan
+        s = str(val).strip().replace("%", "").replace(",", ".")
+        return pd.to_numeric(s, errors="coerce")
+
+    files = [
+        f for f in (list(league_dir.rglob("*.xlsx")) + list(league_dir.rglob("*.xls")) + list(league_dir.rglob("*.csv")))
+        if not f.name.startswith("~$")
+    ]
+    if not files:
+        return {
+            "lg_effic": 0.90,
+            "lg_or_pct": 0.30,
+            "games_count": 0,
+            "source": "default",
+            "status": f"No s'han trobat fitxers .xlsx o .csv dins de {league_dir}",
+        }
+
     tot_pts, tot_poss, tot_orb, tot_drb = 0.0, 0.0, 0.0, 0.0
     orb_pct_fallback = []
     games_ok = 0
+    last_err = ""
 
     for fp in files:
-        if fp.name.startswith("~$"):
-            continue
         try:
-            df_raw = pd.read_excel(fp, sheet_name=0, header=None) if fp.suffix.lower() in [".xlsx", ".xls"] else pd.read_csv(fp, header=None)
-            if df_raw.empty or len(df_raw) < 3:
-                continue
+            sheets_to_check = []
+            if fp.suffix.lower() in [".xlsx", ".xls"]:
+                xl = pd.ExcelFile(fp)
+                s_names = sorted(xl.sheet_names, key=lambda n: 0 if "box" in n.lower() or "analysis" in n.lower() else 1)
+                for sn in s_names:
+                    sheets_to_check.append(xl.parse(sn, header=None))
+            else:
+                sheets_to_check.append(pd.read_csv(fp, header=None))
 
-            # 1. Taula superior de Teams (fila 0 = capçaleres, files 1 i 2 = els 2 equips)
-            top_headers = [str(x).strip() for x in df_raw.iloc[0].tolist()]
-            if "POSScal" in top_headers and "OERcal" in top_headers:
+            for df_raw in sheets_to_check:
+                if df_raw.empty or len(df_raw) < 3:
+                    continue
+
+                # Buscar la fila capçalera amb POSScal i OERcal dins les primeres 10 files
+                header_r = -1
+                top_headers = []
+                for r_idx in range(min(10, len(df_raw))):
+                    row_vals = [str(x).strip() for x in df_raw.iloc[r_idx].tolist()]
+                    if "POSScal" in row_vals and "OERcal" in row_vals:
+                        header_r = r_idx
+                        top_headers = row_vals
+                        break
+
+                if header_r == -1 or header_r + 2 >= len(df_raw):
+                    continue
+
                 idx_poss = top_headers.index("POSScal")
                 idx_oer = top_headers.index("OERcal")
                 idx_orbp = top_headers.index("ORB%cal") if "ORB%cal" in top_headers else None
 
                 game_valid = False
-                for r_i in [1, 2]:
-                    p_val = pd.to_numeric(df_raw.iloc[r_i, idx_poss], errors="coerce")
-                    o_val = pd.to_numeric(df_raw.iloc[r_i, idx_oer], errors="coerce")
+                for r_i in [header_r + 1, header_r + 2]:
+                    p_val = _to_f(df_raw.iloc[r_i, idx_poss])
+                    o_val = _to_f(df_raw.iloc[r_i, idx_oer])
                     if pd.notna(p_val) and pd.notna(o_val) and p_val > 0:
                         tot_poss += float(p_val)
                         tot_pts += float(p_val) * (float(o_val) / 100.0)
                         game_valid = True
                         if idx_orbp is not None:
-                            op_val = pd.to_numeric(df_raw.iloc[r_i, idx_orbp], errors="coerce")
+                            op_val = _to_f(df_raw.iloc[r_i, idx_orbp])
                             if pd.notna(op_val):
                                 orb_pct_fallback.append(float(op_val) / 100.0)
+
                 if game_valid:
                     games_ok += 1
 
-            # 2. Buscar files TOTAL de JUGADOR per treure ORBcal i DRBcal exactes
-            for idx_row, row in df_raw.iterrows():
-                if str(row.iloc[0]).strip().upper() == "JUGADOR":
-                    sub_h = [str(x).strip() for x in row.tolist()]
-                    c_orb = sub_h.index("ORBcal") if "ORBcal" in sub_h else (sub_h.index("ORB") if "ORB" in sub_h else None)
-                    c_drb = sub_h.index("DRBcal") if "DRBcal" in sub_h else (sub_h.index("DRB") if "DRB" in sub_h else None)
-                    if c_orb is not None and c_drb is not None:
-                        for sub_i in range(idx_row + 1, len(df_raw)):
-                            sub_first = str(df_raw.iloc[sub_i, 0]).strip().upper()
-                            if sub_first == "JUGADOR":
-                                break
-                            if sub_first == "TOTAL":
-                                vo = pd.to_numeric(df_raw.iloc[sub_i, c_orb], errors="coerce")
-                                vd = pd.to_numeric(df_raw.iloc[sub_i, c_drb], errors="coerce")
-                                if pd.notna(vo) and pd.notna(vd):
-                                    tot_orb += float(vo)
-                                    tot_drb += float(vd)
-                                break
-        except Exception:
+                    # Buscar files TOTAL de JUGADOR per treure ORBcal i DRBcal exactes
+                    for idx_row, row in df_raw.iterrows():
+                        if str(row.iloc[0]).strip().upper() == "JUGADOR":
+                            sub_h = [str(x).strip() for x in row.tolist()]
+                            c_orb = sub_h.index("ORBcal") if "ORBcal" in sub_h else (sub_h.index("ORB") if "ORB" in sub_h else None)
+                            c_drb = sub_h.index("DRBcal") if "DRBcal" in sub_h else (sub_h.index("DRB") if "DRB" in sub_h else None)
+                            if c_orb is not None and c_drb is not None:
+                                for sub_i in range(idx_row + 1, len(df_raw)):
+                                    sub_first = str(df_raw.iloc[sub_i, 0]).strip().upper()
+                                    if sub_first == "JUGADOR":
+                                        break
+                                    if sub_first == "TOTAL":
+                                        vo = _to_f(df_raw.iloc[sub_i, c_orb])
+                                        vd = _to_f(df_raw.iloc[sub_i, c_drb])
+                                        if pd.notna(vo) and pd.notna(vd):
+                                            tot_orb += float(vo)
+                                            tot_drb += float(vd)
+                                        break
+                    break
+        except ImportError as ie:
+            last_err = f"Falta instal·lar llibreria Excel (openpyxl): {ie}"
+            break
+        except Exception as e:
+            last_err = str(e)
             continue
 
-    lg_effic = round(tot_pts / tot_poss, 4) if tot_poss > 0 else 0.95
+    lg_effic = round(tot_pts / tot_poss, 4) if tot_poss > 0 else 0.90
     if (tot_orb + tot_drb) > 0:
         lg_or_pct = round(tot_orb / (tot_orb + tot_drb), 4)
     elif orb_pct_fallback:
@@ -344,13 +394,21 @@ def update_league_benchmarks_from_copacat() -> dict:
     else:
         lg_or_pct = 0.30
 
-    res = {"lg_effic": lg_effic, "lg_or_pct": lg_or_pct, "games_count": games_ok, "source": "CopaCat"}
-    try:
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(out_file, "w", encoding="utf-8") as f:
-            json.dump(res, f, indent=2)
-    except Exception:
-        pass
+    status_msg = "OK" if games_ok > 0 else (last_err or "Cap fitxer vàlid trobat amb POSScal/OERcal")
+    res = {
+        "lg_effic": lg_effic,
+        "lg_or_pct": lg_or_pct,
+        "games_count": games_ok,
+        "source": "CopaCat",
+        "status": status_msg,
+    }
+    if games_ok > 0:
+        try:
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(out_file, "w", encoding="utf-8") as f:
+                json.dump(res, f, indent=2)
+        except Exception:
+            pass
     return res
 
 def rebuild_cache():
