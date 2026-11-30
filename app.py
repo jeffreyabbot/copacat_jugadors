@@ -340,6 +340,22 @@ if "pista" in filtered_games.columns:
         filtered_games = filtered_games[filtered_games["pista"] == selected_pista]
 else:
     selected_pista = "Tots"
+# 2b. Filtre Victòria / Derrota (des dels marcadors de games_df)
+if "score_team" in filtered_games.columns and "score_opp" in filtered_games.columns:
+    selected_resultat = st.sidebar.segmented_control(
+        "Resultat", ["Tots", "Victòria", "Derrota"], default="Tots"
+    )
+    if not selected_resultat:
+        selected_resultat = "Tots"
+    if selected_resultat != "Tots":
+        st_num = pd.to_numeric(filtered_games["score_team"], errors="coerce")
+        so_num = pd.to_numeric(filtered_games["score_opp"], errors="coerce")
+        if selected_resultat == "Victòria":
+            filtered_games = filtered_games[st_num > so_num]
+        elif selected_resultat == "Derrota":
+            filtered_games = filtered_games[st_num < so_num]
+else:
+    selected_resultat = "Tots"   
 
 # 3. Filtre per Mes
 if "month" in filtered_games.columns:
@@ -368,6 +384,9 @@ if custom_compare and not filtered_games.empty:
     filtered_games = filtered_games[filtered_games["game_id"].isin(selected_ids)]
 
 st.sidebar.caption(f"**{len(filtered_games)} partits seleccionats**")
+if filtered_games.empty:
+    st.info("No hi ha cap partit que compleixi els filtres seleccionats.")
+    st.stop()
 st.sidebar.markdown("---")
 
 view_mode = st.sidebar.radio(
@@ -2727,6 +2746,9 @@ if view_mode == "Partit Individual":
                 s_pct_ft = (s_team_ftm / s_team_fta * 100) if s_team_fta > 0 else 0.0
                 s_pct_fg = (s_team_fgm / s_team_fga * 100) if s_team_fga > 0 else 0.0
                 s_pct_3par = (s_team_3pa / s_team_fga * 100) if s_team_fga > 0 else 0.0
+                s_team_tsa = s_team_fga + 0.44 * s_team_fta
+                s_team_pts_vol = s_team_2pm * 2 + s_team_3pm * 3 + s_team_ftm
+                s_team_ts_pct = (s_team_pts_vol / (2.0 * s_team_tsa) * 100) if s_team_tsa > 0 else 0.0
 
                 df_vol_team_single = pd.DataFrame(
                     [
@@ -2760,6 +2782,12 @@ if view_mode == "Partit Individual":
                             "Percentatge": f"{s_pct_3par:.1f}%",
                             "Punts Aportats": f"{s_pct_3par:.1f}% dels TC",
                         },
+                        {
+                            "Concepte": "True Shooting (TSA)",
+                            "Encertats / Intentats": f"{s_team_tsa:.1f} TSA",
+                            "Percentatge": f"{s_team_ts_pct:.1f}%",
+                            "Punts Aportats": f"{int(s_team_pts_vol)} pts",
+                        },
                     ]
                 )
                 st.markdown("##### Volums Argentona")
@@ -2773,6 +2801,9 @@ if view_mode == "Partit Individual":
                 s_opp_pct_ft = (s_opp_ftm / s_opp_fta * 100) if s_opp_fta > 0 else 0.0
                 s_opp_pct_fg = (s_opp_fgm / s_opp_fga * 100) if s_opp_fga > 0 else 0.0
                 s_opp_pct_3par = (s_opp_3pa / s_opp_fga * 100) if s_opp_fga > 0 else 0.0
+                s_opp_tsa = s_opp_fga + 0.44 * s_opp_fta
+                s_opp_pts_vol = s_opp_2pm * 2 + s_opp_3pm * 3 + s_opp_ftm
+                s_opp_ts_pct = (s_opp_pts_vol / (2.0 * s_opp_tsa) * 100) if s_opp_tsa > 0 else 0.0
 
                 df_vol_opp_single = pd.DataFrame(
                     [
@@ -2805,6 +2836,12 @@ if view_mode == "Partit Individual":
                             "Encertats / Intentats": f"{int(s_opp_3pa)} / {int(s_opp_fga)}",
                             "Percentatge": f"{s_opp_pct_3par:.1f}%",
                             "Punts Aportats": f"{s_opp_pct_3par:.1f}% dels TC",
+                        },
+                        {
+                            "Concepte": "True Shooting (TSA)",
+                            "Encertats / Intentats": f"{s_opp_tsa:.1f} TSA",
+                            "Percentatge": f"{s_opp_ts_pct:.1f}%",
+                            "Punts Aportats": f"{int(s_opp_pts_vol)} pts",
                         },
                     ]
                 )
@@ -3583,6 +3620,8 @@ else:
 
     # Etiqueta dinàmica de filtres actius
     active_filters = [selected_comp]
+    if selected_resultat != "Tots":
+        active_filters.append(f"Resultat: {selected_resultat}")
     if selected_pista != "Tots":
         active_filters.append(f"Pista: {selected_pista}")
     if selected_month != "Tots els mesos":
@@ -3769,6 +3808,9 @@ else:
                 pct_ft = (team_ftm / team_fta * 100) if team_fta > 0 else 0.0
                 pct_fg = (team_fgm / team_fga * 100) if team_fga > 0 else 0.0
                 pct_3par = (team_3pa / team_fga * 100) if team_fga > 0 else 0.0
+                team_tsa = team_fga + 0.44 * team_fta
+                team_pts_vol = team_2pm * 2 + team_3pm * 3 + team_ftm
+                team_ts_pct = (team_pts_vol / (2.0 * team_tsa) * 100) if team_tsa > 0 else 0.0
 
                 df_vol_team = pd.DataFrame(
                     [
@@ -3802,6 +3844,12 @@ else:
                             "Percentatge": f"{pct_3par:.1f}%",
                             "Mitjana / Partit": f"{pct_3par:.1f}% dels TC",
                         },
+                        {
+                            "Concepte": "True Shooting (TSA)",
+                            "Encertats / Intentats": f"{team_tsa:.1f} TSA",
+                            "Percentatge": f"{team_ts_pct:.1f}%",
+                            "Mitjana / Partit": f"{team_tsa/num_partits:.1f} TSA",
+                        },
                     ]
                 )
                 st.markdown("##### Volums Argentona")
@@ -3810,21 +3858,14 @@ else:
                 )
 
             with col_v2:
-                opp_pct_2p = (
-                    (opp_2pm / opp_2pa * 100) if opp_2pa > 0 else 0.0
-                )
-                opp_pct_3p = (
-                    (opp_3pm / opp_3pa * 100) if opp_3pa > 0 else 0.0
-                )
-                opp_pct_ft = (
-                    (opp_ftm / opp_fta * 100) if opp_fta > 0 else 0.0
-                )
-                opp_pct_fg = (
-                    (opp_fgm / opp_fga * 100) if opp_fga > 0 else 0.0
-                )
-                opp_pct_3par = (
-                    (opp_3pa / opp_fga * 100) if opp_fga > 0 else 0.0
-                )
+                opp_pct_2p = (opp_2pm / opp_2pa * 100) if opp_2pa > 0 else 0.0
+                opp_pct_3p = (opp_3pm / opp_3pa * 100) if opp_3pa > 0 else 0.0
+                opp_pct_ft = (opp_ftm / opp_fta * 100) if opp_fta > 0 else 0.0
+                opp_pct_fg = (opp_fgm / opp_fga * 100) if opp_fga > 0 else 0.0
+                opp_pct_3par = (opp_3pa / opp_fga * 100) if opp_fga > 0 else 0.0
+                opp_tsa = opp_fga + 0.44 * opp_fta
+                opp_pts_vol = opp_2pm * 2 + opp_3pm * 3 + opp_ftm
+                opp_ts_pct = (opp_pts_vol / (2.0 * opp_tsa) * 100) if opp_tsa > 0 else 0.0
 
                 df_vol_opp = pd.DataFrame(
                     [
@@ -3857,6 +3898,12 @@ else:
                             "Encertats / Intentats": f"{opp_3pa} / {opp_fga}",
                             "Percentatge": f"{opp_pct_3par:.1f}%",
                             "Mitjana / Partit": f"{opp_pct_3par:.1f}% dels TC",
+                        },
+                        {
+                            "Concepte": "True Shooting (TSA)",
+                            "Encertats / Intentats": f"{opp_tsa:.1f} TSA",
+                            "Percentatge": f"{opp_ts_pct:.1f}%",
+                            "Mitjana / Partit": f"{opp_tsa/num_partits:.1f} TSA",
                         },
                     ]
                 )
