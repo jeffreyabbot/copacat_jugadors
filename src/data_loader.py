@@ -266,7 +266,92 @@ def parse_pbp(file_path: Path, game_id: str) -> pd.DataFrame:
 
     df["game_id"] = str(game_id)
     return df
+def update_league_benchmarks_from_copacat() -> dict:
+    """Llegeix els boxscores estimats de ../CopaCat/... i desa data/league_benchmarks.json."""
+    league_dir = BASE_DIR.parent / "CopaCat" / "data" / "raw" / "Copa_2026_2027" / "boxscores"
+    out_file = BASE_DIR / "data" / "league_benchmarks.json"
 
+    if not league_dir.exists():
+        if out_file.exists():
+            try:
+                with open(out_file, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {"lg_effic": 0.95, "lg_or_pct": 0.30, "games_count": 0, "source": "default"}
+
+    files = list(league_dir.glob("*.xlsx")) + list(league_dir.glob("*.xls")) + list(league_dir.glob("*.csv"))
+    tot_pts, tot_poss, tot_orb, tot_drb = 0.0, 0.0, 0.0, 0.0
+    orb_pct_fallback = []
+    games_ok = 0
+
+    for fp in files:
+        if fp.name.startswith("~$"):
+            continue
+        try:
+            df_raw = pd.read_excel(fp, sheet_name=0, header=None) if fp.suffix.lower() in [".xlsx", ".xls"] else pd.read_csv(fp, header=None)
+            if df_raw.empty or len(df_raw) < 3:
+                continue
+
+            # 1. Taula superior de Teams (fila 0 = capçaleres, files 1 i 2 = els 2 equips)
+            top_headers = [str(x).strip() for x in df_raw.iloc[0].tolist()]
+            if "POSScal" in top_headers and "OERcal" in top_headers:
+                idx_poss = top_headers.index("POSScal")
+                idx_oer = top_headers.index("OERcal")
+                idx_orbp = top_headers.index("ORB%cal") if "ORB%cal" in top_headers else None
+
+                game_valid = False
+                for r_i in [1, 2]:
+                    p_val = pd.to_numeric(df_raw.iloc[r_i, idx_poss], errors="coerce")
+                    o_val = pd.to_numeric(df_raw.iloc[r_i, idx_oer], errors="coerce")
+                    if pd.notna(p_val) and pd.notna(o_val) and p_val > 0:
+                        tot_poss += float(p_val)
+                        tot_pts += float(p_val) * (float(o_val) / 100.0)
+                        game_valid = True
+                        if idx_orbp is not None:
+                            op_val = pd.to_numeric(df_raw.iloc[r_i, idx_orbp], errors="coerce")
+                            if pd.notna(op_val):
+                                orb_pct_fallback.append(float(op_val) / 100.0)
+                if game_valid:
+                    games_ok += 1
+
+            # 2. Buscar files TOTAL de JUGADOR per treure ORBcal i DRBcal exactes
+            for idx_row, row in df_raw.iterrows():
+                if str(row.iloc[0]).strip().upper() == "JUGADOR":
+                    sub_h = [str(x).strip() for x in row.tolist()]
+                    c_orb = sub_h.index("ORBcal") if "ORBcal" in sub_h else (sub_h.index("ORB") if "ORB" in sub_h else None)
+                    c_drb = sub_h.index("DRBcal") if "DRBcal" in sub_h else (sub_h.index("DRB") if "DRB" in sub_h else None)
+                    if c_orb is not None and c_drb is not None:
+                        for sub_i in range(idx_row + 1, len(df_raw)):
+                            sub_first = str(df_raw.iloc[sub_i, 0]).strip().upper()
+                            if sub_first == "JUGADOR":
+                                break
+                            if sub_first == "TOTAL":
+                                vo = pd.to_numeric(df_raw.iloc[sub_i, c_orb], errors="coerce")
+                                vd = pd.to_numeric(df_raw.iloc[sub_i, c_drb], errors="coerce")
+                                if pd.notna(vo) and pd.notna(vd):
+                                    tot_orb += float(vo)
+                                    tot_drb += float(vd)
+                                break
+        except Exception:
+            continue
+
+    lg_effic = round(tot_pts / tot_poss, 4) if tot_poss > 0 else 0.95
+    if (tot_orb + tot_drb) > 0:
+        lg_or_pct = round(tot_orb / (tot_orb + tot_drb), 4)
+    elif orb_pct_fallback:
+        lg_or_pct = round(sum(orb_pct_fallback) / len(orb_pct_fallback), 4)
+    else:
+        lg_or_pct = 0.30
+
+    res = {"lg_effic": lg_effic, "lg_or_pct": lg_or_pct, "games_count": games_ok, "source": "CopaCat"}
+    try:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_file, "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=2)
+    except Exception:
+        pass
+    return res
 
 def rebuild_cache():
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -357,4 +442,5 @@ def rebuild_cache():
     df_pbp.to_parquet(CACHE_DIR / "all_pbp.parquet", index=False)
 
     print(f"✅ Memòria cau neta generada correctament: {len(games_meta)} partits.")
+    update_league_benchmarks_from_copacat()
     return df_games, df_box, df_lineup, df_adv, df_pbp

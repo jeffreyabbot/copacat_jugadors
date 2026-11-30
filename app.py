@@ -7,7 +7,9 @@ import pandas as pd
 import streamlit as st
 import base64
 import math
+import json
 import altair as alt
+from src.data_loader import CACHE_DIR, rebuild_cache, update_league_benchmarks_from_copacat
 alt.themes.register("argentona_theme", lambda: {"config": {"font": "Roboto, sans-serif"}})
 alt.themes.enable("argentona_theme")
 from src.data_loader import CACHE_DIR, rebuild_cache
@@ -556,7 +558,298 @@ def render_four_factors_table(df_ff, wins_flags):
         use_container_width=True,
         hide_index=True,
     )
-     
+
+def load_league_benchmarks():
+    """Carrega LgEffic i LgOR% des de data/league_benchmarks.json o el calcula de CopaCat en local."""
+    bench_file = CACHE_DIR.parent / "league_benchmarks.json"
+    if bench_file.exists():
+        try:
+            with open(bench_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if data.get("games_count", 0) > 0:
+                    return data
+        except Exception:
+            pass
+    return update_league_benchmarks_from_copacat()
+
+
+def _extract_game_raw_counts(gid, b_df, opp_b_df, a_df, l_df):
+    """Extreu recomptes bruts d'Argentona i del Rival per a un game_id."""
+    gb = b_df[b_df["game_id"].astype(str) == str(gid)].drop_duplicates(subset=["Player"])
+    opp_r = opp_b_df[opp_b_df["game_id"].astype(str) == str(gid)]
+    ga = a_df[a_df["game_id"].astype(str) == str(gid)]
+    gl = l_df[l_df["game_id"].astype(str) == str(gid)]
+
+    def _s(df, col):
+        return float(pd.to_numeric(df.get(col, 0), errors="coerce").fillna(0).sum()) if not df.empty else 0.0
+
+    # Argentona
+    t_2pm = _s(gb, "RIM(M)") + _s(gb, "PAINT(M)") + _s(gb, "MR(M)")
+    t_2pa = _s(gb, "RIM(A)") + _s(gb, "PAINT(A)") + _s(gb, "MR(A)")
+    if t_2pa == 0:
+        t_2pm, t_2pa = _s(gb, "2PM"), _s(gb, "2PA")
+    t_3pm = _s(gb, "C3(M)") + _s(gb, "ATB3(M)")
+    t_3pa = _s(gb, "C3(A)") + _s(gb, "ATB3(A)")
+    if t_3pa == 0:
+        t_3pm, t_3pa = _s(gb, "3PM"), _s(gb, "3PA")
+
+    t_ftm, t_fta = _s(gb, "FTM"), _s(gb, "FTA")
+    t_oreb, t_dreb, t_tov = _s(gb, "Off Reb"), _s(gb, "Def Reb"), _s(gb, "Turnovers")
+
+    # Rival
+    o_2pm_raw, o_2pa_raw = _s(opp_r, "2PM"), _s(opp_r, "2PA")
+    o_3pm_raw, o_3pa_raw = _s(opp_r, "3PM"), _s(opp_r, "3PA")
+    o_2pm = o_2pm_raw if o_2pa_raw > 0 else (_s(opp_r, "RIM(M)") + _s(opp_r, "PAINT(M)") + _s(opp_r, "MR(M)"))
+    o_2pa = o_2pa_raw if o_2pa_raw > 0 else (_s(opp_r, "RIM(A)") + _s(opp_r, "PAINT(A)") + _s(opp_r, "MR(A)"))
+    o_3pm = o_3pm_raw if o_3pa_raw > 0 else (_s(opp_r, "C3(M)") + _s(opp_r, "ATB3(M)"))
+    o_3pa = o_3pa_raw if o_3pa_raw > 0 else (_s(opp_r, "C3(A)") + _s(opp_r, "ATB3(A)"))
+
+    o_ftm, o_fta = _s(opp_r, "FTM"), _s(opp_r, "FTA")
+    o_oreb, o_dreb, o_tov = _s(opp_r, "Off Reb"), _s(opp_r, "Def Reb"), _s(opp_r, "Turnovers")
+
+    # Punts oficials
+    sc_r = ga[ga["Metric"].astype(str).str.contains("Game Score|Score|Marcador", case=False, na=False)] if not ga.empty else pd.DataFrame()
+    if not sc_r.empty:
+        t_pts = float(sc_r["Team_Value"].values[0])
+        o_pts = float(sc_r["Opp_Value"].values[0])
+    else:
+        t_pts = t_2pm * 2 + t_3pm * 3 + t_ftm
+        o_pts = o_2pm * 2 + o_3pm * 3 + o_ftm if o_2pa > 0 else _s(gl, "PTS_Agn")
+
+    return {
+        "t": {"2pm": t_2pm, "2pa": t_2pa, "3pm": t_3pm, "3pa": t_3pa, "ftm": t_ftm, "fta": t_fta, "oreb": t_oreb, "dreb": t_dreb, "tov": t_tov, "pts": t_pts},
+        "o": {"2pm": o_2pm, "2pa": o_2pa, "3pm": o_3pm, "3pa": o_3pa, "ftm": o_ftm, "fta": o_fta, "oreb": o_oreb, "dreb": o_dreb, "tov": o_tov, "pts": o_pts},
+    }
+
+
+def _calc_oliver_factor_points(team_d, opp_d, lg_effic, lg_or_pct):
+    """Fórmules exactes de Dean Oliver per als 4 Factors en Punts."""
+    fgx_2p = max(0.0, team_d["2pa"] - team_d["2pm"])
+    pts_2p = (2.0 * team_d["2pm"]) - (team_d["2pm"] * lg_effic) - ((1.0 - lg_or_pct) * fgx_2p * lg_effic)
+
+    fgx_3p = max(0.0, team_d["3pa"] - team_d["3pm"])
+    pts_3p = (3.0 * team_d["3pm"]) - (team_d["3pm"] * lg_effic) - ((1.0 - lg_or_pct) * fgx_3p * lg_effic)
+
+    pts_tov = -lg_effic * team_d["tov"]
+    pts_oreb = ((1.0 - lg_or_pct) * team_d["oreb"] - lg_or_pct * opp_d["dreb"]) * lg_effic
+    pts_ft = team_d["ftm"] - (0.4 * team_d["fta"] * lg_effic) + (0.06 * max(0.0, team_d["fta"] - team_d["ftm"]) * lg_effic)
+
+    tot = pts_2p + pts_3p + pts_tov + pts_oreb + pts_ft
+    return {
+        "2p": pts_2p, "3p": pts_3p, "tov": pts_tov, "oreb": pts_oreb, "ft": pts_ft, "tot": tot, "pts": team_d["pts"]
+    }
+
+
+def render_four_factors_points_tab(game_ids, g_meta_df, b_df, opp_b_df, a_df, l_df, is_season=False, key_prefix="single"):
+    """Renderitza la pestanya completa de 4 Factors en Punts (Dean Oliver)."""
+    bench = load_league_benchmarks()
+    def_eff = float(bench.get("lg_effic", 0.95))
+    def_orp = float(bench.get("lg_or_pct", 0.30)) * 100.0
+    n_lg_games = int(bench.get("games_count", 0))
+
+    with st.expander(
+        f"Referència de Lliga aplicada: LgEffic = {def_eff:.3f} pts/poss · LgOR% = {def_orp:.1f}% ({n_lg_games} partits CopaCat)",
+        expanded=False,
+    ):
+        col_b1, col_b2, col_b3 = st.columns([1, 1, 1.2], vertical_alignment="bottom")
+        with col_b1:
+            lg_effic = st.number_input("Eficiència Lliga (LgEffic)", min_value=0.50, max_value=1.60, value=def_eff, step=0.01, format="%.3f", key=f"{key_prefix}_4fp_eff")
+        with col_b2:
+            lg_or_input = st.number_input("% Rebot Ofensiu Lliga (LgOR%)", min_value=5.0, max_value=60.0, value=def_orp, step=0.5, format="%.1f", key=f"{key_prefix}_4fp_orb")
+        with col_b3:
+            if st.button("Actualitzar des de CopaCat", key=f"{key_prefix}_4fp_sync", use_container_width=True):
+                update_league_benchmarks_from_copacat()
+                st.rerun()
+        lg_or_pct = lg_or_input / 100.0
+
+    # Si estem fora de l'expander, fem servir els valors d'estat o per defecte
+    lg_effic = float(st.session_state.get(f"{key_prefix}_4fp_eff", def_eff))
+    lg_or_pct = float(st.session_state.get(f"{key_prefix}_4fp_orb", def_orp)) / 100.0
+
+    per_game_rows = []
+    for gid in game_ids:
+        raw = _extract_game_raw_counts(gid, b_df, opp_b_df, a_df, l_df)
+        f_t = _calc_oliver_factor_points(raw["t"], raw["o"], lg_effic, lg_or_pct)
+        f_o = _calc_oliver_factor_points(raw["o"], raw["t"], lg_effic, lg_or_pct)
+        f_net = {k: f_t[k] - f_o[k] for k in f_t}
+
+        gm_row = g_meta_df[g_meta_df["game_id"].astype(str) == str(gid)]
+        if not gm_row.empty:
+            gm = gm_row.iloc[0]
+            rnd = str(gm.get("round", "")).replace("Jornada ", "J").strip()
+            opp_name = str(gm.get("opponent", "Rival")).strip()
+        else:
+            rnd, opp_name = "", "Rival"
+
+        diff_pts = int(round(f_net["pts"]))
+        lbl_partit = f"{rnd} ({diff_pts:+d})" if rnd else f"{opp_name} ({diff_pts:+d})"
+        per_game_rows.append({"gid": gid, "label": lbl_partit, "opp": opp_name, "t": f_t, "o": f_o, "net": f_net})
+
+    if not per_game_rows:
+        st.info("No hi ha dades disponibles per calcular els 4 Factors en punts.")
+        return
+
+    # Controls en mode temporada (Mitjana per partit vs Acumulat)
+    is_pg_4fp = True
+    if is_season:
+        calc_4fp = st.segmented_control(
+            "Visualització",
+            options=["Mitjana per Partit", "Totals Acumulats"],
+            default="Mitjana per Partit",
+            key=f"{key_prefix}_4fp_mode",
+        )
+        is_pg_4fp = (calc_4fp != "Totals Acumulats")
+
+    n_g = float(len(per_game_rows))
+    div = n_g if (is_season and is_pg_4fp) else 1.0
+
+    keys_f = ["pts", "2p", "3p", "tov", "oreb", "ft", "tot"]
+    sum_t = {k: sum(r["t"][k] for r in per_game_rows) / div for k in keys_f}
+    sum_o = {k: sum(r["o"][k] for r in per_game_rows) / div for k in keys_f}
+    sum_net = {k: sum_t[k] - sum_o[k] for k in keys_f}
+
+    if is_season:
+        first_col_name = f"{len(per_game_rows)}P ({int(round(sum_net['pts'])):+d})" if not is_pg_4fp else f"Mitjana ({sum_net['pts']:+.1f})"
+        opp_col_label = "Rivals"
+    else:
+        first_col_name = per_game_rows[0]["label"]
+        opp_col_label = per_game_rows[0]["opp"]
+
+    def _fmt_num(v, is_res=False, is_net=False):
+        if is_res:
+            if is_season and is_pg_4fp:
+                return f"{v:+.1f}" if is_net else f"{v:.1f}"
+            return f"{int(round(v)):+d}" if is_net else f"{int(round(v))}"
+        return f"{v:+.1f}"
+
+    df_disp = pd.DataFrame([
+        {
+            first_col_name: "", "Equip": "CB Argentona",
+            "Resultat": _fmt_num(sum_t["pts"], is_res=True),
+            "Tirs 2P": _fmt_num(sum_t["2p"]), "Tirs 3P": _fmt_num(sum_t["3p"]),
+            "Pèrdues": _fmt_num(sum_t["tov"]), "Rebot Of": _fmt_num(sum_t["oreb"]),
+            "Tirs Ll": _fmt_num(sum_t["ft"]), "Total": _fmt_num(sum_t["tot"]),
+        },
+        {
+            first_col_name: "", "Equip": opp_col_label,
+            "Resultat": _fmt_num(sum_o["pts"], is_res=True),
+            "Tirs 2P": _fmt_num(sum_o["2p"]), "Tirs 3P": _fmt_num(sum_o["3p"]),
+            "Pèrdues": _fmt_num(sum_o["tov"]), "Rebot Of": _fmt_num(sum_o["oreb"]),
+            "Tirs Ll": _fmt_num(sum_o["ft"]), "Total": _fmt_num(sum_o["tot"]),
+        },
+        {
+            first_col_name: "", "Equip": "Net (Argentona)",
+            "Resultat": _fmt_num(sum_net["pts"], is_res=True, is_net=True),
+            "Tirs 2P": _fmt_num(sum_net["2p"], is_net=True), "Tirs 3P": _fmt_num(sum_net["3p"], is_net=True),
+            "Pèrdues": _fmt_num(sum_net["tov"], is_net=True), "Rebot Of": _fmt_num(sum_net["oreb"], is_net=True),
+            "Tirs Ll": _fmt_num(sum_net["ft"], is_net=True), "Total": _fmt_num(sum_net["tot"], is_net=True),
+        },
+    ])
+
+    raw_matrix = [sum_t, sum_o, sum_net]
+    col_key_map = {"Tirs 2P": "2p", "Tirs 3P": "3p", "Pèrdues": "tov", "Rebot Of": "oreb", "Tirs Ll": "ft", "Total": "tot"}
+
+    def _style_4fp(df):
+        css = pd.DataFrame("", index=df.index, columns=df.columns)
+        max_scale = max([abs(r[k]) for r in raw_matrix for k in ["2p", "3p", "tov", "oreb", "ft", "tot"]] + [10.0])
+        for r_idx in range(len(df)):
+            for col in df.columns:
+                if col in ["Equip", first_col_name]:
+                    css.loc[r_idx, col] = "text-align: left; font-weight: 500;" if r_idx == 2 else "text-align: left;"
+                    continue
+                if col == "Resultat":
+                    if r_idx == 2:
+                        val_res = raw_matrix[2]["pts"]
+                        alp = 0.14
+                        css.loc[r_idx, col] = f"background-color: rgba({'208, 0, 0' if val_res >= 0 else '0, 119, 182'}, {alp}); font-weight: 500; text-align: right;"
+                    else:
+                        css.loc[r_idx, col] = "text-align: right;"
+                    continue
+                k = col_key_map.get(col)
+                if k:
+                    val = raw_matrix[r_idx][k]
+                    w_txt = "font-weight: 600;" if (col == "Total" or r_idx == 2) else "font-weight: 400;"
+                    if abs(val) < 0.05:
+                        css.loc[r_idx, col] = f"text-align: right; {w_txt}"
+                    else:
+                        alpha = 0.07 + 0.34 * min(abs(val) / max_scale, 1.0)
+                        rgb = "208, 0, 0" if val > 0 else "0, 119, 182"
+                        css.loc[r_idx, col] = f"background-color: rgba({rgb}, {alpha:.2f}); color: #1e293b; text-align: right; {w_txt}"
+        return css
+
+    st.dataframe(df_disp.style.apply(_style_4fp, axis=None), height=145, use_container_width=True, hide_index=True)
+
+    # Taula d'explicació i La clau del partit
+    st.markdown("<br>", unsafe_allow_html=True)
+    df_expl = pd.DataFrame([
+        {"Factor": "Tir (2P / 3P)", "Què ens explica": "Punts anotats restant-hi el cost de les possessions que has utilitzat per tirar i fallar"},
+        {"Factor": "Pèrdues", "Què ens explica": "Quants punts deixes d'anotar a causa de les possessions perdudes"},
+        {"Factor": "Rebot Ofensiu", "Què ens explica": "Quants punts guanyes generant segons intents per sobre de la mitjana de la lliga"},
+        {"Factor": "Tirs Lliures", "Què ens explica": "Punts sumats des del tir lliure restant-hi les possessions gastades per anar a Tir Lliure"},
+    ])
+    st.dataframe(df_expl, height=178, use_container_width=True, hide_index=True)
+
+    # Identificació automàtica del factor determinant
+    net_factors = [
+        ("2p", sum_net["2p"], "el nostre ENCERT EN EL TIR DE 2P", "la diferència del rival en el TIR DE 2P"),
+        ("3p", sum_net["3p"], "el nostre ENCERT EN EL TIR DE 3P", "l'encert rival en el TIR DE 3P"),
+        ("tov", sum_net["tov"], "el CONTROL DE PÈRDUES", "les nostres PÈRDUES DE PILOTA"),
+        ("oreb", sum_net["oreb"], "el DOMINI DEL REBOT OFENSIU", "el REBOT OFENSIU concedit"),
+        ("ft", sum_net["ft"], "la PRODUCCIÓ DES DEL TIR LLIURE", "la diferència en TIRS LLIURES"),
+    ]
+    top_f = max(net_factors, key=lambda x: abs(x[1]))
+    clau_txt = top_f[2] if top_f[1] >= 0 else top_f[3]
+    clau_col = "#d00000" if top_f[1] >= 0 else "#0077b6"
+    tit_clau = "La clau de la mostra és:" if is_season else "La clau del partit és:"
+
+    st.markdown(
+        f"""
+        <div style="margin-top: 12px; padding: 12px 16px; background-color: #fafafa; border: 1px solid #e5e7eb; border-left: 4px solid {clau_col}; border-radius: 6px; font-size: 14px;">
+            <span style="color: #64748b;">{tit_clau}</span> &nbsp;
+            <span style="font-weight: 600; color: {clau_col};">{clau_txt} ({top_f[1]:+.1f} pts)</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # En mode temporada, taula extra amb el balanç net partit a partit
+    if is_season and len(per_game_rows) > 1:
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("##### Desglossament Net Partit a Partit")
+        match_rows = []
+        raw_match_vals = []
+        for r in per_game_rows:
+            net_r = r["net"]
+            match_rows.append({
+                "Partit": f"{r['opp']} ({r['label']})",
+                "Resultat": f"{int(round(net_r['pts'])):+d}",
+                "Tirs 2P": f"{net_r['2p']:+.1f}",
+                "Tirs 3P": f"{net_r['3p']:+.1f}",
+                "Pèrdues": f"{net_r['tov']:+.1f}",
+                "Rebot Of": f"{net_r['oreb']:+.1f}",
+                "Tirs Ll": f"{net_r['ft']:+.1f}",
+                "Total": f"{net_r['tot']:+.1f}",
+            })
+            raw_match_vals.append(net_r)
+
+        df_m = pd.DataFrame(match_rows)
+        def _style_m(df):
+            css = pd.DataFrame("", index=df.index, columns=df.columns)
+            for idx, r_val in enumerate(raw_match_vals):
+                css.loc[idx, "Partit"] = "text-align: left;"
+                css.loc[idx, "Resultat"] = f"color: {'#d00000' if r_val['pts'] >= 0 else '#0077b6'}; font-weight: 500; text-align: right;"
+                for col, k in col_key_map.items():
+                    v = r_val[k]
+                    if abs(v) < 0.05:
+                        css.loc[idx, col] = "text-align: right;"
+                    else:
+                        alp = 0.07 + 0.30 * min(abs(v) / 25.0, 1.0)
+                        rgb = "208, 0, 0" if v > 0 else "0, 119, 182"
+                        css.loc[idx, col] = f"background-color: rgba({rgb}, {alp:.2f}); text-align: right;"
+            return css
+
+        st.dataframe(df_m.style.apply(_style_m, axis=None), height=int((len(df_m) + 1) * 35.5) + 3, use_container_width=True, hide_index=True)
+            
 def style_boxscore(df_disp, mode="Tradicional", is_per_game=False, is_totals_view=False):
     def apply_row_styles(df):
         css_df = pd.DataFrame("text-align: right;", index=df.index, columns=df.columns)
@@ -2514,12 +2807,12 @@ if view_mode == "Partit Individual":
 
     # Barra superior de navegació persistent
     active_tab = st.segmented_control(
-        "Navegació",
-        options=["Mètriques i 4 Factors", "Box Score", "Quintets i On/Off"],
-        default="Mètriques i 4 Factors",
-        key="main_active_tab",
-        label_visibility="collapsed",
-    )
+    "Navegació",
+    options=["Mètriques i 4 Factors", "4 Factors en Punts", "Box Score", "Quintets i On/Off"],
+    default="Mètriques i 4 Factors",
+    key="main_active_tab",
+    label_visibility="collapsed",
+)
 
     st.markdown("<br>", unsafe_allow_html=True)
 
@@ -3290,6 +3583,10 @@ if view_mode == "Partit Individual":
                     use_container_width=True,
                     hide_index=True,
                 )
+    elif active_tab == "4 Factors en Punts":
+        render_four_factors_points_tab(
+        [str(selected_game_id)], filtered_games, box_df, box_opp_df, adv_df, lineups_df, is_season=False, key_prefix="single"
+    )
     # -------------------------------------------------------------
     # 2. SECCIÓ BOX SCORE (PARTIT INDIVIDUAL)
     # -------------------------------------------------------------
@@ -3645,12 +3942,12 @@ else:
     )
 
     active_tab_season = st.segmented_control(
-        "Navegació Acumulats",
-        options=["Mètriques i 4 Factors", "Box Score", "Quintets i On/Off"],
-        default="Mètriques i 4 Factors",
-        key="season_active_tab",
-        label_visibility="collapsed",
-    )
+    "Navegació Acumulats",
+    options=["Mètriques i 4 Factors", "4 Factors en Punts", "Box Score", "Quintets i On/Off"],
+    default="Mètriques i 4 Factors",
+    key="season_active_tab",
+    label_visibility="collapsed",
+)
 
     st.markdown("<br>", unsafe_allow_html=True)
 
@@ -4296,7 +4593,10 @@ else:
                     use_container_width=True,
                     hide_index=True,
                 )
-
+    elif active_tab_season == "4 Factors en Punts":
+        render_four_factors_points_tab(
+        valid_ids, filtered_games, box_df, box_opp_df, adv_df, lineups_df, is_season=True, key_prefix="season"
+    )
     # -------------------------------------------------------------
     # 2. SECCIÓ BOX SCORE (TOTALS ACUMULATS)
     # -------------------------------------------------------------
