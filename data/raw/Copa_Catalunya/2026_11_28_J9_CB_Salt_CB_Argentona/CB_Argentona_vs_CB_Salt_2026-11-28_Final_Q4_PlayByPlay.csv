@@ -1,5 +1,5 @@
 Data: 2026-11-28,Nostre Equip: CB Argentona,Rival: CB Salt
-Periode,Rellotge,Hora,Posicio,Jugador,Possessio,Accio,Zona,Resultat,Durada(s),Paint Touch,Contracop,Final Ajustat
+Period,Game Clock,Timestamp,Slot,Player,Possession State,Action,Zone,Result,Duration(s),Paint Touch,Fastbreak,Crunch Time
 "Q1","09:51","17:54:32","4","#11","offense","Turnover (Live)","None","Loss",8.9,"No","No","No"
 "Q1","09:41","17:54:42","Team","Team","defense","Opponent RIM Shot","RIM","Miss",9.6,"Yes","Yes","No"
 "Q1","09:41","17:54:42","5","#13","defense","Block","None","Success",9.6,"No","No","No"
