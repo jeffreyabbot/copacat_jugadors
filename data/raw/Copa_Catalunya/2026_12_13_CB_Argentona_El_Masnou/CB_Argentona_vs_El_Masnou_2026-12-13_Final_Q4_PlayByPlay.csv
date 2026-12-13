@@ -1,5 +1,5 @@
 Data: 2026-12-13,Nostre Equip: CB Argentona,Rival: El Masnou
-Periode,Rellotge,Hora,Posicio,Jugador,Possessio,Accio,Zona,Resultat,Durada(s),Paint Touch,Contracop,Final Ajustat
+Period,Game Clock,Timestamp,Slot,Player,Possession State,Action,Zone,Result,Duration(s),Paint Touch,Fastbreak,Crunch Time
 "Q1","09:43","12:32:57","Team","Team","defense","Opponent MR Shot","MR","Miss",16.1,"No","No","No"
 "Q1","09:43","12:32:57","5","#13","defense","Def Rebound","None","Success",16.1,"No","No","No"
 "Q1","09:31","12:33:13","4","#24","offense","RIM Shot","RIM","Make",12.1,"Yes","No","No"
