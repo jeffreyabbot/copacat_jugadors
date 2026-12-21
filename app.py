@@ -853,7 +853,198 @@ def render_four_factors_points_tab(game_ids, g_meta_df, b_df, opp_b_df, a_df, l_
             return css
 
         st.dataframe(df_m.style.apply(_style_m, axis=None), height=int((len(df_m) + 1) * 35.5) + 3, use_container_width=True, hide_index=True)
-            
+
+def render_rotation_distribution_chart(raw_box_df, games_meta_df, is_season=False, key_prefix="single"):
+    """Gràfic 100% apilat per trams de rotació (Top 3, 4-5, 6-8, 9-12) estil editorial CB Argentona."""
+    if raw_box_df is None or raw_box_df.empty:
+        return
+
+    df_b = raw_box_df.copy()
+    is_team = (
+        df_b["Player"].astype(str).str.lower().isin(["team", "totals", "total", "opponent", "rival", "equip"])
+        | df_b["Name"].astype(str).str.lower().str.contains("team|total|opponent|equip|rival", na=False)
+    )
+    df_b = df_b[~is_team].copy()
+    if df_b.empty:
+        return
+
+    # Calculem PTS, MIN i VAL exacte per fila
+    pts = pd.to_numeric(df_b.get("Points", 0), errors="coerce").fillna(0.0)
+    t2m = pd.to_numeric(df_b.get("2PM", 0), errors="coerce").fillna(0.0)
+    t2a = pd.to_numeric(df_b.get("2PA", 0), errors="coerce").fillna(0.0)
+    t3m = pd.to_numeric(df_b.get("3PM", 0), errors="coerce").fillna(0.0)
+    t3a = pd.to_numeric(df_b.get("3PA", 0), errors="coerce").fillna(0.0)
+    ftm = pd.to_numeric(df_b.get("FTM", 0), errors="coerce").fillna(0.0)
+    fta = pd.to_numeric(df_b.get("FTA", 0), errors="coerce").fillna(0.0)
+    reb_t = pd.to_numeric(df_b.get("Off Reb", 0), errors="coerce").fillna(0.0) + pd.to_numeric(df_b.get("Def Reb", 0), errors="coerce").fillna(0.0)
+    ast = pd.to_numeric(df_b.get("Assists", 0), errors="coerce").fillna(0.0)
+    rec = pd.to_numeric(df_b.get("Steals", 0), errors="coerce").fillna(0.0)
+    tap = pd.to_numeric(df_b.get("Blocks", 0), errors="coerce").fillna(0.0)
+    per = pd.to_numeric(df_b.get("Turnovers", 0), errors="coerce").fillna(0.0)
+    fal = pd.to_numeric(df_b.get("Fouls", 0), errors="coerce").fillna(0.0)
+    f_rec = pd.to_numeric(df_b.get("Fouls Drawn", 0), errors="coerce").fillna(0.0)
+
+    df_b["_PTS"] = pts
+    df_b["_MIN"] = df_b["MIN"].apply(parse_min_to_float) if "MIN" in df_b.columns else 0.0
+    df_b["_VAL"] = (pts + reb_t + ast + rec + tap + f_rec) - ((t2a - t2m) + (t3a - t3m) + (fta - ftm) + per + fal)
+
+    tiers_cfg = [
+        ("Top 3", 0, 3, "#d00000", "#ffffff", 1),
+        ("4 i 5", 3, 5, "#f28482", "#1e293b", 2),
+        ("6 a 8", 5, 8, "#cbd5e1", "#1e293b", 3),
+        ("9 a 12", 8, 12, "#64748b", "#ffffff", 4),
+    ]
+
+    def _build_bar_segments(df_group, metric_col, row_label, is_global=False):
+        # Si és agregat (Global), agrupem primer per jugador
+        agg_p = (
+            df_group.groupby(["Player", "Name"], as_index=False)[["_VAL", "_PTS", "_MIN"]]
+            .sum()
+        )
+        # Filtrem els que han jugat > 0 minuts i ordenem pel criteri triat
+        agg_p = agg_p[agg_p["_MIN"] > 0].copy()
+        if agg_p.empty:
+            return [], []
+
+        agg_p["_METRIC_POS"] = agg_p[metric_col].clip(lower=0.0)
+        agg_p = agg_p.sort_values(by=["_METRIC_POS", metric_col, "_MIN"], ascending=[False, False, False]).head(12).reset_index(drop=True)
+
+        tot_pos = float(agg_p["_METRIC_POS"].sum())
+        if tot_pos <= 0:
+            return [], []
+
+        segs = []
+        cum = 0.0
+        boundaries = []
+        for t_name, i0, i1, bg_col, txt_col, t_ord in tiers_cfg:
+            sub = agg_p.iloc[i0:i1]
+            t_val = float(sub["_METRIC_POS"].sum())
+            pct = (t_val / tot_pos) * 100.0
+            x0 = cum
+            x1 = min(100.0, cum + pct)
+            cum = x1
+            if t_ord <= 3:
+                boundaries.append(x1)
+
+            p_list_str = ", ".join(
+                f"#{str(r['Player']).replace('#', '').strip()} {str(r['Name']).split()[-1]} ({r[metric_col]:.0f})"
+                for _, r in sub.iterrows()
+            ) or "Cap jugador"
+
+            segs.append({
+                "Fila": row_label,
+                "Tram": t_name,
+                "Ordre": t_ord,
+                "x0": round(x0, 2),
+                "x1": round(x1, 2),
+                "x_mid": round((x0 + x1) / 2.0, 2),
+                "Pct": round(pct, 1),
+                "Valor": round(t_val, 1),
+                "Label_Pct": f"{pct:.0f}%" if pct >= 5.5 else "",
+                "Color": bg_col,
+                "Text_Color": txt_col,
+                "Jugadors": p_list_str,
+                "Is_Global": 1 if is_global else 0,
+            })
+        return segs, boundaries
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown("##### Distribució de la producció per trams de rotació")
+
+    all_segs = []
+    row_order = []
+    ref_boundaries = []
+
+    if is_season:
+        sel_metric = st.segmented_control(
+            "Mètrica de repartiment",
+            options=["Valoració (VAL)", "Punts (PTS)", "Minuts (MIN)"],
+            default="Valoració (VAL)",
+            key=f"{key_prefix}_rot_metric",
+        )
+        m_col = "_VAL" if "VAL" in sel_metric else ("_PTS" if "PTS" in sel_metric else "_MIN")
+
+        # Ordenem partits cronològicament segons games_meta_df
+        meta_ordered = games_meta_df.sort_values("date") if "date" in games_meta_df.columns else games_meta_df
+        for _, gm in meta_ordered.iterrows():
+            gid = str(gm["game_id"])
+            g_sub = df_b[df_b["game_id"].astype(str) == gid]
+            if g_sub.empty:
+                continue
+            rnd = str(gm.get("round", "")).replace("Jornada ", "J").strip()
+            opp = str(gm.get("opponent", "Rival")).strip()
+            sc_t, sc_o = gm.get("score_team"), gm.get("score_opp")
+            diff_str = f" ({int(sc_t - sc_o):+d})" if pd.notna(sc_t) and pd.notna(sc_o) else ""
+            row_lbl = f"{rnd} · {opp}{diff_str}" if rnd else f"{opp}{diff_str}"
+
+            segs, _ = _build_bar_segments(g_sub, m_col, row_lbl, is_global=False)
+            if segs:
+                all_segs.extend(segs)
+                row_order.append(row_lbl)
+
+        # Barra global inferior
+        g_segs, ref_boundaries = _build_bar_segments(df_b, m_col, "Global Selecció", is_global=True)
+        if g_segs:
+            all_segs.extend(g_segs)
+            row_order.append("Global Selecció")
+    else:
+        for lbl, m_col in [("Valoració (VAL)", "_VAL"), ("Punts (PTS)", "_PTS"), ("Minuts (MIN)", "_MIN")]:
+            segs, bnd = _build_bar_segments(df_b, m_col, lbl, is_global=(m_col == "_VAL"))
+            if segs:
+                all_segs.extend(segs)
+                row_order.append(lbl)
+                if m_col == "_VAL":
+                    ref_boundaries = bnd
+
+    if not all_segs:
+        return
+
+    df_plot = pd.DataFrame(all_segs)
+    st.caption("Pes de cada tram sobre el total positiu dels 12 primers jugadors (ordenats dins de cada partit per la mètrica triada).")
+
+    # Llegenda neta horitzontal estil editorial
+    st.markdown(
+        """
+        <div style="display: flex; flex-wrap: wrap; gap: 18px; align-items: center; margin: 6px 0 10px 0; font-size: 13px; color: #475569;">
+            <span style="display: inline-flex; align-items: center; gap: 6px;"><span style="width: 12px; height: 12px; border-radius: 3px; background: #d00000; display: inline-block;"></span>Top 3</span>
+            <span style="display: inline-flex; align-items: center; gap: 6px;"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f28482; display: inline-block;"></span>4 i 5</span>
+            <span style="display: inline-flex; align-items: center; gap: 6px;"><span style="width: 12px; height: 12px; border-radius: 3px; background: #cbd5e1; display: inline-block;"></span>6 a 8</span>
+            <span style="display: inline-flex; align-items: center; gap: 6px;"><span style="width: 12px; height: 12px; border-radius: 3px; background: #64748b; display: inline-block;"></span>9 a 12</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    bars = alt.Chart(df_plot).mark_bar(height=24).encode(
+        x=alt.X("x0:Q", title="% sobre el total de l'equip", scale=alt.Scale(domain=[0, 100]), axis=alt.Axis(values=[0, 20, 40, 60, 80, 100], format="d")),
+        x2="x1:Q",
+        y=alt.Y("Fila:N", sort=row_order, title=None, axis=alt.Axis(labelLimit=200)),
+        color=alt.Color("Color:N", scale=None),
+        tooltip=[
+            alt.Tooltip("Fila:N", title="Partit / Mètrica"),
+            alt.Tooltip("Tram:N", title="Tram"),
+            alt.Tooltip("Pct:Q", title="Pes (%)", format=".1f"),
+            alt.Tooltip("Valor:Q", title="Valor acumulat", format=".1f"),
+            alt.Tooltip("Jugadors:N", title="Jugadors"),
+        ],
+    )
+
+    txt = alt.Chart(df_plot).mark_text(fontSize=11, fontWeight="bold", baseline="middle", align="center").encode(
+        x="x_mid:Q",
+        y=alt.Y("Fila:N", sort=row_order),
+        text="Label_Pct:N",
+        color=alt.Color("Text_Color:N", scale=None),
+    )
+
+    chart_layers = bars + txt
+    if ref_boundaries:
+        df_rules = pd.DataFrame({"x": ref_boundaries})
+        rules = alt.Chart(df_rules).mark_rule(strokeDash=[4, 4], color="#1e293b", opacity=0.45, strokeWidth=1.2).encode(x="x:Q")
+        chart_layers = chart_layers + rules
+
+    chart_h = max(145, len(row_order) * 34 + 45)
+    st.altair_chart(chart_layers.properties(height=chart_h).configure_view(strokeWidth=0), use_container_width=True)
+               
 def style_boxscore(df_disp, mode="Tradicional", is_per_game=False, is_totals_view=False):
     def apply_row_styles(df):
         css_df = pd.DataFrame("text-align: right;", index=df.index, columns=df.columns)
@@ -3696,6 +3887,7 @@ if view_mode == "Partit Individual":
                 )
 
                 render_boxscore(df_sorted, "Tradicional")
+                render_rotation_distribution_chart(g_box, filtered_games, is_season=False, key_prefix="single")
 
             elif box_mode == "Tir per Zones":
                 df_shots = pd.DataFrame()
@@ -4790,6 +4982,13 @@ else:
                 df_trad_s["_dorsal_sort"] = pd.to_numeric(df_trad_s["#"].astype(str).str.replace("#", "").str.strip(), errors="coerce").fillna(999)
                 df_sorted = df_trad_s.sort_values(by="_dorsal_sort", ascending=True).drop(columns=["_dorsal_sort"]).reset_index(drop=True)
                 render_boxscore(df_sorted, "Tradicional", is_per_game=is_pg, is_totals_view=(not is_pg))
+                render_rotation_distribution_chart(
+                 comp_box,
+                 filtered_games[filtered_games["game_id"].astype(str).isin(valid_ids)],
+                 is_season=True,
+                 key_prefix="season",
+             )
+                
                 
             elif box_mode_s == "Tir per Zones":
                 df_shots_s = pd.DataFrame()
